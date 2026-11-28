@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Сборка и рендер. Все кадры рисует программа на Аде; ffmpeg только кодирует.
-#   ./render.sh            — полный ролик, out/bernoulli_music_box.mp4
+#   ./render.sh            — полный ролик, out/su1190.mp4
 #   ./render.sh still 2070 — один кадр в out/frame_2070.png
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,8 +12,12 @@ if [[ "${1:-}" == "still" ]]; then
   # JPEG-версия: экран принимает изображения в JPEG
   ffmpeg -loglevel error -y -i "out/frame_$2.png" -q:v 2 "out/frame_$2.jpg"
 else
+  pcm=$(mktemp out/su1190.XXXXXX)
+  trap 'rm -f "$pcm"' EXIT
+  ./bin/music_box --audio "$pcm"
   ./bin/music_box | ffmpeg -loglevel error -stats -y "${RAW[@]}" \
+    -f s16le -ar 44100 -ac 1 -i "$pcm" -c:a aac -b:a 128k \
     -c:v libx264 -preset slow -crf 16 -tune animation \
-    -pix_fmt yuv420p -profile:v high -level 4.1 -movflags +faststart -an \
-    out/bernoulli_music_box.mp4
+    -pix_fmt yuv420p -profile:v high -level 4.1 -movflags +faststart \
+    out/su1190.mp4
 fi

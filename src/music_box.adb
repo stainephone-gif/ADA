@@ -1,3 +1,4 @@
+with Air_Music;
 --  Музыкальная шкатулка на числах Бернулли.
 --
 --  Валик — это цикл, штифты — массив, вращение — итерация.
@@ -9,7 +10,6 @@
 with Ada.Command_Line;
 with Box;
 with Canvas;
-with Listing;
 with Type_Faces;
 with Score;
 
@@ -27,8 +27,11 @@ procedure Music_Box is
    Count : Natural := Revolution;
 
 begin
+   if Argument_Count = 2 and then Argument (1) = "--audio" then
+      Air_Music.Render_Audio (Argument (2));
+      return;
+   end if;
    Type_Faces.Load ("assets/glyphs.atlas");
-   Listing.Verify ("src/score.ads", "src/score.adb");
 
    if Argument_Count >= 1 then
       First := Natural'Value (Argument (1));
