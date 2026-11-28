@@ -10,25 +10,29 @@ package Canvas is
       R, G, B : Float;
    end record;
 
-   function RGB (R, G, B : Natural) return Color is
-     ((Float (R) / 255.0, Float (G) / 255.0, Float (B) / 255.0));
+   function Hex (Code : Natural) return Color is
+     ((Float (Code / 16#10000#) / 255.0,
+       Float (Code / 16#100# mod 16#100#) / 255.0,
+       Float (Code mod 16#100#) / 255.0));
 
    function Mix (A, B : Color; T : Float) return Color;
 
    procedure Clear (C : Color);
 
+   --  Смешать один пиксель с цветом C с непрозрачностью A.
+   procedure Plot (X, Y : Integer; C : Color; A : Float);
+
    procedure Rect (X0, Y0, X1, Y1 : Float; C : Color; Alpha : Float := 1.0);
    procedure Disc (CX, CY, R : Float; C : Color; Alpha : Float := 1.0);
-   procedure Glow (CX, CY, R : Float; C : Color; Strength : Float);
+   procedure Ring (CX, CY, R, Thick : Float; C : Color; Alpha : Float := 1.0);
 
-   --  Пиксельный текст: ячейка шрифта — квадрат со стороной Scale.
-   procedure Glyph (X, Y : Float; Ch : Character; Scale : Float;
-                    C : Color; Alpha : Float := 1.0);
-   procedure Text (X, Y : Float; S : String; Scale : Float;
-                   C : Color; Alpha : Float := 1.0);
-   function Advance (Scale : Float) return Float is (6.0 * Scale);
-   function Text_Width (S : String; Scale : Float) return Float is
-     (Float (S'Length) * 6.0 * Scale - Scale);
+   --  Прямоугольник со скруглёнными углами: заливка или контур толщиной Thick.
+   procedure Round_Box (X0, Y0, X1, Y1, Radius : Float; C : Color;
+                        Thick : Float := 0.0; Alpha : Float := 1.0);
+
+   --  Волосяные линии в 1 пиксель.
+   procedure H_Line (X0, X1, Y : Float; C : Color; Alpha : Float := 1.0);
+   procedure V_Line (X, Y0, Y1 : Float; C : Color; Alpha : Float := 1.0);
 
    procedure Emit;
 

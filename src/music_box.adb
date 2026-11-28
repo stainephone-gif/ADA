@@ -9,6 +9,8 @@
 with Ada.Command_Line;
 with Box;
 with Canvas;
+with Listing;
+with Type_Faces;
 with Score;
 
 procedure Music_Box is
@@ -25,6 +27,9 @@ procedure Music_Box is
    Count : Natural := Revolution;
 
 begin
+   Type_Faces.Load ("assets/glyphs.atlas");
+   Listing.Verify ("src/score.ads", "src/score.adb");
+
    if Argument_Count >= 1 then
       First := Natural'Value (Argument (1));
    end if;

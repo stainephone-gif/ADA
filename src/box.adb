@@ -1,46 +1,129 @@
 with Ada.Numerics;
 with Ada.Numerics.Elementary_Functions;
 with Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
 with Bernoulli;
 with Canvas;
+with Listing;
 with Score;
+with Type_Faces;
 
 package body Box is
 
    use Ada.Numerics.Elementary_Functions;
    use Canvas;
    use Score;
+   use Type_Faces;
 
-   --  Геометрия.
-   Comb_X     : constant Float := 640.0;   --  линия касания штифта и язычка
-   Step_W     : constant Float := 48.0;
-   Roll_Right : constant Float := 1840.0;
-   Top        : constant Float := 170.0;
-   Row_H      : constant Float := 34.0;
-   Gap        : constant Float := 20.0;    --  промежуток между регистрами
-   Plate_X    : constant Float := 150.0;
-   Tooth_Max  : constant Float := 430.0;
+   subtype Index is Bernoulli.Index;
 
-   --  Цвета.
-   Background : constant Color := RGB (9, 11, 16);
-   Roll_Bg    : constant Color := RGB (13, 16, 23);
-   Row_Line   : constant Color := RGB (24, 28, 38);
-   Step_Line  : constant Color := RGB (19, 22, 31);
-   Phrase_Ln  : constant Color := RGB (38, 44, 60);
-   Plate      : constant Color := RGB (28, 32, 42);
-   Tooth_Idle : constant Color := RGB (86, 93, 110);
-   Tooth_Hot  : constant Color := RGB (255, 222, 160);
-   Brass      : constant Color := RGB (226, 172, 76);
-   Brass_Hot  : constant Color := RGB (255, 226, 160);
-   Steel      : constant Color := RGB (112, 182, 204);
-   Steel_Hot  : constant Color := RGB (200, 240, 255);
-   Dim        : constant Color := RGB (66, 74, 92);
-   Faint      : constant Color := RGB (40, 46, 60);
-   Unplayed   : constant Color := RGB (60, 68, 86);
-   Ink        : constant Color := RGB (186, 192, 206);
-   Contact    : constant Color := RGB (54, 62, 80);
+   --  Палитра: всё вырезано светом на чёрном.
+   Obsidian : constant Color := Hex (16#101010#);
+   Carbon   : constant Color := Hex (16#080808#);
+   Chalk    : constant Color := Hex (16#F3F3F3#);
+   Smoke    : constant Color := Hex (16#9C9C9C#);
+   Graphite : constant Color := Hex (16#212121#);
+   Iron     : constant Color := Hex (16#474747#);
+   Quiet    : constant Color := Hex (16#5E5E5E#);
+   Faint    : constant Color := Hex (16#171717#);
+   White    : constant Color := Hex (16#FFFFFF#);
+   Gold     : constant Color := Hex (16#6F6759#);
+   Signal   : constant Color := Hex (16#98FF38#);
+   Badge    : constant Color := Hex (16#1A1A1A#);
+
+   --  Сетка кадра.
+   Margin   : constant Float := 40.0;
+   Bar_Y    : constant Float := 76.0;    --  низ верхней строки
+   Band_Y   : constant Float := 820.0;   --  верх нижней полосы
+   Column_X : constant Float := 700.0;   --  граница левой колонки
+   Split_Y  : constant Float := 392.0;   --  между полями 01 и 02
+   Right_X  : constant Float := 1880.0;
+
+   --  Гребёнка и валик.
+   Plate_X    : constant Float := 740.0;
+   Comb_X     : constant Float := 1080.0;  --  линия касания штифта и язычка
+   Step_W     : constant Float := 46.0;
+   Roll_Right : constant Float := Right_X;
+   Top        : constant Float := 178.0;
+   Row_H      : constant Float := 29.0;
+   Gap        : constant Float := 14.0;
+   Tooth_Max  : constant Float := 280.0;
+   Tooth_Half : constant Float := 7.0;
 
    Two_Pi : constant Float := 2.0 * Ada.Numerics.Pi;
+
+   function Clamp (X : Float) return Float is
+     (Float'Max (0.0, Float'Min (1.0, X)));
+
+   function Image (N : Natural) return String is
+     (Ada.Strings.Fixed.Trim (Natural'Image (N), Ada.Strings.Left));
+
+   function Label (N : Index) return String is
+     ("B" & Subscript (Natural (N)));
+
+   ------------------------------------------------------------------------
+   --  Время
+
+   function Wrap (X : Float) return Float is
+     (X - Float (Degrees) * Float'Floor (X / Float (Degrees)));
+
+   --  Сколько шагов прошло с тех пор, как угол D прошёл гребёнку.
+   function Age (D : Degree; Position : Float) return Float is
+     (Wrap (Position - Float (D)));
+
+   --  Расстояние до гребёнки в шагах; отрицательное — только что прошёл.
+   function Ahead (D : Degree; Position : Float) return Float is
+      A : constant Float := Age (D, Position);
+   begin
+      return (if A < 2.0 then -A else Float (Degrees) - A);
+   end Ahead;
+
+   --  Огибающая удара: мягкая атака, экспоненциальное затухание.
+   function Ring_Of (Age_Steps, Tau : Float) return Float is
+      T : constant Float := Age_Steps * Seconds_Per_Step;
+   begin
+      if T > 8.0 * Tau then
+         return 0.0;
+      end if;
+      return Clamp (T / 0.06) * Exp (-T / Tau);
+   end Ring_Of;
+
+   --  Что делает программа на данном шаге валика.
+   type Moment_Kind is (Silence, Chord_Step, Digit_Step, Breath, Coda);
+
+   type Moment is record
+      Kind  : Moment_Kind := Coda;
+      N     : Index := 0;
+      Digit : Natural := 0;     --  номер цифры числителя, с 1
+      Start : Natural := 0;     --  первый шаг фразы
+   end record;
+
+   function Moment_At (Step : Natural) return Moment is
+   begin
+      for N in Index loop
+         declare
+            Ph    : constant Phrase  := Phrase_Of (N);
+            First : constant Natural := Natural (Ph.Start);
+            K     : constant Integer := Step - First;
+         begin
+            if K in 0 .. Ph.Length - 1 then
+               if Bernoulli.Is_Zero (N) then
+                  return (Silence, N, 0, First);
+               elsif K = 0 then
+                  return (Chord_Step, N, 0, First);
+               elsif K = Ph.Length - 1 then
+                  return (Breath, N, 0, First);
+               else
+                  return (Digit_Step, N, K, First);
+               end if;
+            end if;
+         end;
+      end loop;
+      return (Kind => Coda, others => <>);
+   end Moment_At;
+
+   ------------------------------------------------------------------------
+   --  Гребёнка
 
    function Row_Y (P : Pitch) return Float is
      (Top + Float (Pitch'Last - P) * Row_H + Row_H / 2.0
@@ -48,7 +131,6 @@ package body Box is
 
    Bottom : constant Float := Row_Y (Pitch'First) + Row_H / 2.0;
 
-   --  Нормированная высота 0.0 (самый низкий язычок) .. 1.0 (самый высокий).
    function Height_Of (P : Pitch) return Float is
      (Log (Frequency (P) / Frequency (Pitch'First))
       / Log (Frequency (Pitch'Last) / Frequency (Pitch'First)));
@@ -57,139 +139,72 @@ package body Box is
    function Tooth_Length (P : Pitch) return Float is
      (Float'Rounding (Tooth_Max * Sqrt (Frequency (Pitch'First) / Frequency (P))));
 
-   --  Сколько секунд звенит язычок: низкие дольше.
-   function Decay (P : Pitch) return Float is (2.6 - 1.6 * Height_Of (P));
-
-   --  Видимая частота колебания язычка, Гц.
+   function Decay  (P : Pitch) return Float is (2.6 - 1.6 * Height_Of (P));
    function Wobble (P : Pitch) return Float is (2.2 + 4.5 * Height_Of (P));
 
-   function Clamp (X : Float) return Float is
-     (Float'Max (0.0, Float'Min (1.0, X)));
-
-   function Wrap (X : Float) return Float is
-     (X - Float (Degrees) * Float'Floor (X / Float (Degrees)));
-
-   --  Сколько шагов прошло с тех пор, как штифт на угле D прошёл гребёнку.
-   function Age (D : Degree; Position : Float) return Float is
-     (Wrap (Position - Float (D)));
-
-   --  Огибающая удара: мягкая атака, экспоненциальное затухание.
-   function Ring (Age_Steps, Tau : Float) return Float is
-      T : constant Float := Age_Steps * Seconds_Per_Step;
-   begin
-      if T > 8.0 * Tau then
-         return 0.0;
-      end if;
-      return Clamp (T / 0.06) * Exp (-T / Tau);
-   end Ring;
-
-   function Image (N : Natural) return String is
-     (Ada.Strings.Fixed.Trim (Natural'Image (N), Ada.Strings.Left));
-
-   function Zero_Padded (N : Natural) return String is
-      S : constant String := Image (N);
-   begin
-      return (1 .. 3 - S'Length => '0') & S;
-   end Zero_Padded;
-
-   --  Расстояние до гребёнки в шагах: отрицательное — штифт только что прошёл.
-   function Ahead (D : Degree; Position : Float) return Float is
-      A : constant Float := Age (D, Position);
-   begin
-      return (if A < 2.0 then -A else Float (Degrees) - A);
-   end Ahead;
-
-   --  Подпись «B» с индексом.
-   procedure Label (X, Y : Float; N : Bernoulli.Index; Scale : Float;
-                    C : Color; Alpha : Float; Width : out Float) is
-      Idx : constant String := Image (Natural (N));
-      Sub : constant Float  := Float'Rounding (Scale * 0.66);
-   begin
-      Glyph (X, Y, 'B', Scale, C, Alpha);
-      Text (X + 6.0 * Scale, Y + 7.0 * Scale - 5.0 * Sub, Idx, Sub, C, Alpha);
-      Width := 6.0 * Scale + Text_Width (Idx, Sub);
-   end Label;
-
    ------------------------------------------------------------------------
+   --  Поле 03: гребёнка и валик
 
    procedure Draw_Roll (Position : Float; Pins : Pin_Array) is
       Base : constant Float := Float'Floor (Position);
       X    : Float;
-      W    : Float;
    begin
-      Rect (Comb_X, Top - 10.0, Roll_Right + 40.0, Bottom + 10.0, Roll_Bg);
-
       for P in Pitch loop
-         Rect (Comb_X, Row_Y (P) - 0.5, Roll_Right + 40.0, Row_Y (P) + 0.5, Row_Line);
+         H_Line (Comb_X, Roll_Right, Row_Y (P), Faint);
       end loop;
-
-      --  Границы шагов — между штифтами.
       for K in -1 .. 26 loop
          X := Comb_X + (Base + Float (K) + 0.5 - Position) * Step_W;
-         if X > Comb_X then
-            Rect (X - 0.5, Top - 10.0, X + 0.5, Bottom + 10.0, Step_Line);
+         if X > Comb_X and then X < Roll_Right then
+            V_Line (X, Top, Bottom, Faint);
          end if;
       end loop;
 
       --  Начала фраз и подписи над валиком.
-      for N in Bernoulli.Index loop
+      for N in Index loop
          declare
-            Ph : constant Phrase := Phrase_Of (N);
-            A  : constant Float  := Ahead (Ph.Start, Position);
+            A    : constant Float := Ahead (Phrase_Of (N).Start, Position);
             Fade : Float;
          begin
             X := Comb_X + A * Step_W;
-            if X > Comb_X - 60.0 and then X < Roll_Right + 60.0 then
-               Fade := Clamp ((Roll_Right + 20.0 - X) / (3.0 * Step_W))
-                 * Clamp ((X - Comb_X + 50.0) / 60.0);
+            if X > Comb_X - 80.0 and then X < Roll_Right + 80.0 then
+               Fade := Clamp ((Roll_Right - 40.0 - X) / (3.0 * Step_W))
+                 * Clamp ((X - Comb_X + 60.0) / 60.0);
                if X - Step_W / 2.0 > Comb_X then
-                  Rect (X - Step_W / 2.0 - 0.5, Top - 10.0,
-                        X - Step_W / 2.0 + 0.5, Bottom + 10.0, Phrase_Ln);
+                  V_Line (X - Step_W / 2.0, Top - 22.0, Bottom, Graphite, Fade);
                end if;
-               Label (X - 9.0, 122.0, N, 3.0,
-                      (if Bernoulli.Is_Zero (N) then Faint else Dim), Fade, W);
+               Draw (Small, X - 8.0, Top - 12.0, Label (N),
+                     (if Bernoulli.Is_Zero (N) then Iron else Smoke), Fade);
                if Natural (N) = 8 then
-                  --  B8 = -1/30: число из «Примечания G» Лавлейс (1843).
-                  Text (X - 9.0, 96.0, "NOTE G", 2.0, Brass, 0.8 * Fade);
+                  --  Число из «Примечания G» Лавлейс.
+                  V_Line (X - 8.0, Top - 58.0, Top - 38.0, Gold, Fade);
+                  Draw (Meta, X - 1.0, Top - 42.0, "ПРИМЕЧАНИЕ G, 1843", Smoke, Fade);
                end if;
             end if;
          end;
       end loop;
 
-      --  Штифты.
+      --  Штифты: латунь числителя — точка, сталь знаменателя — кольцо.
       for P of Pins loop
          declare
             A : constant Float := Ahead (P.At_Degree, Position);
-            E : constant Float :=
-              (if A <= 0.0 then Ring (-A, 0.5) else 0.0);
+            E : constant Float := (if A <= 0.0 then Ring_Of (-A, 0.5) else 0.0);
             Alpha : Float;
-            Base_C, Hot_C : Color;
+            C     : Color;
          begin
             X := Comb_X + A * Step_W;
-            if X > Comb_X - 14.0 and then X < Roll_Right + 30.0 then
-               Alpha := Clamp ((Roll_Right + 20.0 - X) / (3.0 * Step_W))
-                 * Clamp ((X - Comb_X + 14.0) / 14.0);
+            if X > Comb_X - 12.0 and then X < Roll_Right + 20.0 then
+               Alpha := Clamp ((Roll_Right - X) / (3.5 * Step_W))
+                 * Clamp ((X - Comb_X + 12.0) / 12.0);
+               C := Mix (Chalk, White, E);
                if P.Kind = Numerator then
-                  Base_C := Brass;
-                  Hot_C  := Brass_Hot;
+                  Disc (X, Row_Y (P.Note), 6.5, C, Alpha);
                else
-                  Base_C := Steel;
-                  Hot_C  := Steel_Hot;
+                  Ring (X, Row_Y (P.Note), 5.8, 1.6, C, Alpha);
                end if;
-               Disc (X, Row_Y (P.Note), 8.5, Mix (Base_C, Hot_C, E), Alpha);
             end if;
          end;
       end loop;
-
-      --  Валик уходит в темноту справа.
-      for I in 0 .. 39 loop
-         Rect (Roll_Right + 40.0 - Float (I + 1) * 4.0, Top - 11.0,
-               Roll_Right + 40.0 - Float (I) * 4.0, Bottom + 11.0,
-               Background, Clamp (1.0 - Float (I) / 40.0) ** 1.5);
-      end loop;
    end Draw_Roll;
-
-   ------------------------------------------------------------------------
 
    procedure Draw_Comb (Position : Float; Pins : Pin_Array) is
       Last_Age : array (Pitch) of Float := [others => Float'Last];
@@ -205,12 +220,12 @@ package body Box is
       --  Основание гребёнки — ступенчатая пластина.
       for P in Pitch loop
          Rect (Plate_X, Row_Y (P) - Row_H / 2.0,
-               Comb_X - 6.0 - Tooth_Length (P) + 2.0, Row_Y (P) + Row_H / 2.0,
-               Plate);
+               Comb_X - 6.0 - Tooth_Length (P) + 1.0, Row_Y (P) + Row_H / 2.0,
+               Carbon);
       end loop;
       Rect (Plate_X, Row_Y (Low_Register'Last) - Row_H / 2.0 - Gap,
-            Comb_X - 6.0 - Tooth_Length (High_Register'First) + 2.0,
-            Row_Y (Low_Register'Last) - Row_H / 2.0, Plate);
+            Comb_X - 6.0 - Tooth_Length (High_Register'First) + 1.0,
+            Row_Y (Low_Register'Last) - Row_H / 2.0, Carbon);
 
       for P in Pitch loop
          declare
@@ -219,109 +234,336 @@ package body Box is
             X1   : constant Float := Comb_X - 6.0;
             Y    : constant Float := Row_Y (P);
             T    : constant Float := Last_Age (P) * Seconds_Per_Step;
-            E    : constant Float := Ring (Last_Age (P), Decay (P));
-            Amp  : constant Float := 6.0 * E * Sin (Two_Pi * Wobble (P) * T);
-            Col  : constant Color := Mix (Tooth_Idle, Tooth_Hot, E);
-            XA, U, DY : Float;
+            E    : constant Float := Ring_Of (Last_Age (P), Decay (P));
+            Amp  : constant Float := 5.0 * E * Sin (Two_Pi * Wobble (P) * T);
+            Edge : constant Color := Mix (Iron, Chalk, E);
+            XA, U, DY, XB : Float;
          begin
-            --  Цифра, которую играет этот язычок.
-            Glyph (X0 - 20.0, Y - 7.0, Character'Val (48 + Natural (P) mod 10),
-                   2.0, Mix (Dim, Tooth_Hot, E));
+            Draw (Meta, Plate_X + 14.0, Y + 5.0,
+                  Image (Natural (P) mod 10), Mix (Iron, Chalk, E));
 
-            if abs Amp < 0.05 then
-               Rect (X0, Y - 10.0, X1, Y + 10.0, Col);
-            else
-               XA := X0;
-               while XA < X1 loop
-                  U  := (XA + 1.0 - X0) / Len;
-                  DY := Amp * U * U;
-                  Rect (XA, Y - 10.0 + DY, Float'Min (XA + 2.0, X1), Y + 10.0 + DY, Col);
-                  XA := XA + 2.0;
-               end loop;
-            end if;
-            Glow (X1, Y + Amp, 20.0, Tooth_Hot, 0.45 * E);
+            --  Язычок — контур из света; при ударе заливается и дрожит.
+            XA := X0;
+            while XA < X1 loop
+               XB := Float'Min (XA + 2.0, X1);
+               U  := (XA + 1.0 - X0) / Len;
+               DY := Amp * U * U;
+               Rect (XA, Y - Tooth_Half + DY, XB, Y + Tooth_Half + DY, Chalk, 0.85 * E);
+               Rect (XA, Y - Tooth_Half + DY, XB, Y - Tooth_Half + 1.0 + DY, Edge);
+               Rect (XA, Y + Tooth_Half - 1.0 + DY, XB, Y + Tooth_Half + DY, Edge);
+               XA := XB;
+            end loop;
+            V_Line (X0, Y - Tooth_Half, Y + Tooth_Half, Edge);
+            V_Line (X1 - 1.0, Y - Tooth_Half + Amp, Y + Tooth_Half + Amp, Edge);
          end;
       end loop;
 
-      Rect (Comb_X - 3.5, Top - 10.0, Comb_X - 2.5, Bottom + 10.0, Contact);
+      --  Линия касания — единственная золотая черта валика.
+      V_Line (Comb_X - 3.0, Top - 22.0, Bottom + 8.0, Gold);
    end Draw_Comb;
 
-   ------------------------------------------------------------------------
-
-   procedure Draw_Value (Position : Float) is
-      Scale : constant Float := 7.0;
-      Y     : constant Float := 930.0;
-      Step  : constant Natural := Natural (Float'Floor (Position)) mod Degrees;
-      Pen   : Float := 80.0;
-      W     : Float;
+   procedure Draw_Mechanism (Position : Float) is
+      Pins : constant Pin_Array := Score.Pins;
    begin
-      for N in Bernoulli.Index loop
-         declare
-            Ph    : constant Phrase := Phrase_Of (N);
-            First : constant Natural := Natural (Ph.Start);
-         begin
-            if Step in First .. First + Ph.Length - 1 then
-               declare
-                  Alpha : constant Float :=
-                    Clamp ((Position - Float (First)) / 0.35);
-                  Num : constant String := Bernoulli.Numerator_Digits (N);
-                  Den : constant String := Bernoulli.Denominator_Digits (N);
+      Draw (Meta, Plate_X, 112.0, "03 — ГРЕБЁНКА И ВАЛИК", Smoke, Tracking => 0.6);
 
-                  --  Цифра ещё не сыграна — тусклая, звучит — горит,
-                  --  отзвучала — остаётся записанной.
-                  procedure Put (Ch : Character; At_Step : Natural;
-                                 Hot : Color; Lit : Boolean := True) is
-                     Played : constant Boolean := Position >= Float (At_Step);
-                     E      : constant Float :=
-                       (if Lit and Played
-                        then Ring (Position - Float (At_Step), 0.9) else 0.0);
-                     Base   : constant Color := (if Played then Ink else Unplayed);
-                  begin
-                     Glyph (Pen, Y, Ch, Scale, Mix (Base, Hot, E), Alpha);
-                     Pen := Pen + Advance (Scale);
-                  end Put;
-               begin
-                  Label (Pen, Y, N, Scale, Ink, Alpha, W);
-                  Pen := Pen + W + 3.0 * Scale;
-                  Glyph (Pen, Y, '=', Scale, Dim, Alpha);
-                  Pen := Pen + Advance (Scale) + 3.0 * Scale;
+      --  Легенда.
+      declare
+         X : Float := Right_X - Type_Faces.Width (Meta, "ЗНАМЕНАТЕЛЬ — АККОРД", 0.6);
+      begin
+         Draw (Meta, X, 112.0, "ЗНАМЕНАТЕЛЬ — АККОРД", Smoke, Tracking => 0.6);
+         Ring (X - 14.0, 107.0, 5.0, 1.4, Chalk);
+         X := X - 40.0 - Type_Faces.Width (Meta, "ЧИСЛИТЕЛЬ — МЕЛОДИЯ", 0.6);
+         Draw (Meta, X, 112.0, "ЧИСЛИТЕЛЬ — МЕЛОДИЯ", Smoke, Tracking => 0.6);
+         Disc (X - 14.0, 107.0, 5.5, Chalk);
+      end;
 
-                  if Bernoulli.Is_Zero (N) then
-                     Glyph (Pen, Y, '0', Scale, Dim, Alpha);
-                  else
-                     if Bernoulli.Is_Negative (N) then
-                        Put ('-', First, Ink, Lit => False);
-                     end if;
-                     for I in Num'Range loop
-                        Put (Num (I), First + 1 + (I - Num'First), Brass);
-                     end loop;
-                     if Den /= "1" then
-                        Put ('/', First, Ink, Lit => False);
-                        for C of Den loop
-                           Put (C, First, Steel);
-                        end loop;
-                     end if;
-                  end if;
-               end;
-            end if;
-         end;
+      Draw_Roll (Position, Pins);
+
+      --  Валик уходит в темноту справа.
+      for I in 0 .. 29 loop
+         Rect (Roll_Right - Float (I + 1) * 4.0, Top - 60.0,
+               Roll_Right - Float (I) * 4.0, Bottom + 2.0,
+               Obsidian, (1.0 - Float (I) / 30.0) ** 1.5);
       end loop;
-   end Draw_Value;
+      Rect (Roll_Right, Top - 60.0, Float (Canvas.Width), Bottom + 2.0, Obsidian);
+
+      Draw_Comb (Position, Pins);
+   end Draw_Mechanism;
+
+   ------------------------------------------------------------------------
+   --  Поле 01: что это за числа
+
+   procedure Draw_About is
+      X : constant Float := Margin;
+      Y : Float := 144.0;
+      function Line (K : Positive) return String is
+        (case K is
+            when 1 => "Числа Бернулли — ряд дробей B₀, B₁, B₂, …",
+            when 2 => "Они возникают в сумме степеней 1ᵏ + 2ᵏ + … + nᵏ",
+            when 3 => "и во многих формулах анализа.",
+            when 5 => "В 1843 году Ада Лавлейс расписала их вычисление",
+            when 6 => "для Аналитической машины Бэббиджа. Это первая",
+            when 7 => "опубликованная программа.",
+            when others => "");
+   begin
+      Draw (Meta, X, 112.0, "01 — ЧТО ЭТО ЗА ЧИСЛА", Smoke, Tracking => 0.6);
+      for K in 1 .. 7 loop
+         Draw (Body_Text, X, Y, Line (K), Smoke);
+         Y := Y + 29.0;
+      end loop;
+      Draw (Title, X, 370.0, "x / (eˣ − 1) = Σ Bₙ · xⁿ / n!", Chalk,
+            Tracking => -0.2);
+   end Draw_About;
+
+   ------------------------------------------------------------------------
+   --  Поле 02: программа
+
+   procedure Draw_Program (Now : Moment; Step : Natural) is
+      Code_X  : constant Float := Margin + 36.0;
+      First_Y : constant Float := 462.0;
+      Line_H  : constant Float := 23.0;
+      Active  : Listing.Line_Number;
+      Outer   : Listing.Line_Number;
+      Y       : Float;
+      C       : Color;
+   begin
+      Draw (Meta, Margin, 428.0, "02 — ПРОГРАММА НА АДЕ", Smoke, Tracking => 0.6);
+
+      case Now.Kind is
+         when Silence    => Active := Listing.Rest_Zero;   Outer := Listing.Loop_Head;
+         when Chord_Step => Active := Listing.Chord_Line;  Outer := Listing.Loop_Head;
+         when Digit_Step => Active := Listing.Strike_Line; Outer := Listing.Digits_Head;
+         when Breath     => Active := Listing.Breath_Line; Outer := Listing.Loop_Head;
+         when Coda       => Active := Listing.Loop_End;    Outer := Listing.Loop_Head;
+      end case;
+
+      for L in Listing.Line_Number loop
+         Y := First_Y + Float (L - 1) * Line_H;
+         if L = Active then
+            Round_Box (Code_X - 10.0, Y - 17.0, Column_X - 20.0, Y + 7.0, 4.0,
+                       Graphite, Thick => 1.0);
+            V_Line (Margin - 12.0, Y - 15.0, Y + 5.0, Gold);
+            V_Line (Margin - 11.0, Y - 15.0, Y + 5.0, Gold);
+            C := Chalk;
+         elsif L = Outer or else L = Listing.Loop_Head then
+            C := Smoke;
+         else
+            C := Quiet;
+         end if;
+         if Listing.Line (L)'Length > 0 then
+            Draw (Meta, Margin + 8.0, Y - 1.0, Image (L), Iron);
+            Draw (Code, Code_X, Y, Listing.Line (L), C);
+         end if;
+      end loop;
+
+      --  Значения переменных в этот момент.
+      declare
+         Y_W : constant Float := 790.0;
+         X   : Float := Margin;
+
+         procedure Watch (Name, Value : String) is
+         begin
+            Draw (Code, X, Y_W, Name, Smoke);
+            X := X + Type_Faces.Width (Code, Name) + 10.0;
+            Draw (Code, X, Y_W, Value, Chalk);
+            X := X + Type_Faces.Width (Code, Value) + 28.0;
+         end Watch;
+
+         Num : constant String := Bernoulli.Numerator_Digits (Now.N);
+      begin
+         if Now.Kind = Coda then
+            Watch ("N =", "—");
+         else
+            Watch ("N =", Image (Natural (Now.N)));
+         end if;
+         if Now.Kind = Digit_Step then
+            declare
+               D : constant Character := Num (Num'First + Now.Digit - 1);
+            begin
+               Watch ("D =", "'" & D & "'");
+               Watch ("To_Pitch =", Image (Natural (To_Pitch (D, High (Now.N)))));
+            end;
+         elsif Now.Kind = Chord_Step then
+            declare
+               Den : constant String := Bernoulli.Denominator_Digits (Now.N);
+            begin
+               if Den /= "1" then
+                  Watch ("Notes =", '"' & Den & '"');
+               end if;
+            end;
+         end if;
+         Watch ("Cursor =", Image (Step));
+      end;
+   end Draw_Program;
+
+   ------------------------------------------------------------------------
+   --  Верхняя строка
+
+   procedure Draw_Top (Step : Natural) is
+      Text  : constant String := "ВАЛИК " & Image (Step) & " / 360";
+      Right : constant Float  := Right_X;
+      Left  : constant Float  := Right - Type_Faces.Width (Meta, Text, 0.6) - 46.0;
+   begin
+      Draw (Title, Margin, 50.0, "Шкатулка Лавлейс", Chalk, Tracking => -0.2);
+      Draw (Meta, 420.0, 46.0,
+            "МУЗЫКАЛЬНАЯ ШКАТУЛКА НА ЧИСЛАХ БЕРНУЛЛИ · ADA 2022",
+            Smoke, Tracking => 0.6);
+      Round_Box (Left, 22.0, Right, 54.0, 4.0, Badge);
+      Round_Box (Left, 22.0, Right, 54.0, 4.0, Graphite, Thick => 1.0);
+      Disc (Left + 17.0, 38.0, 3.5, Signal);
+      Draw (Meta, Left + 30.0, 43.0, Text, Smoke, Tracking => 0.6);
+   end Draw_Top;
+
+   ------------------------------------------------------------------------
+   --  Поле 04: число, которое звучит сейчас
+
+   function Factors (Value : Positive) return String is
+      V : Positive := Value;
+      P : Positive := 2;
+      R : Ada.Strings.Unbounded.Unbounded_String;
+      use Ada.Strings.Unbounded;
+   begin
+      while V > 1 loop
+         if V mod P = 0 then
+            if Length (R) > 0 then
+               Append (R, " · ");
+            end if;
+            Append (R, Image (P));
+            while V mod P = 0 loop
+               V := V / P;
+            end loop;
+         end if;
+         P := P + 1;
+      end loop;
+      return To_String (R);
+   end Factors;
+
+   function Fact (Now : Moment) return String is
+   begin
+      case Now.Kind is
+         when Coda =>
+            return "Оборот завершён. Валик возвращается к B₀.";
+         when Silence =>
+            return "Все нечётные числа Бернулли после B₁ равны нулю. "
+              & "На валике — пауза.";
+         when others =>
+            null;
+      end case;
+      case Natural (Now.N) is
+         when 0 =>
+            return "B₀ = 1. С него начинается каждый оборот валика.";
+         when 1 =>
+            return "B₁ — единственное нечётное число Бернулли, не равное нулю.";
+         when 8 =>
+            return "Это число Лавлейс вычисляла в «Примечании G»; "
+              & "в её нумерации оно — B₇.";
+         when others =>
+            declare
+               Den : constant String := Bernoulli.Denominator_Digits (Now.N);
+            begin
+               return "Знаменатель " & Den & " = "
+                 & Factors (Positive'Value (Den))
+                 & " — простые p, для которых p − 1 делит "
+                 & Image (Natural (Now.N)) & ".";
+            end;
+      end case;
+   end Fact;
+
+   procedure Draw_Now (Now : Moment; Position : Float) is
+      Base  : constant Float := 952.0;
+      Track : constant Float := -0.86;
+      Alpha : constant Float :=
+        (if Now.Kind = Coda
+         then Clamp (1.0 - (Position - Float (Coda_Start)) / 0.6)
+         else Clamp ((Position - Float (Now.Start)) / 0.35));
+      Pen   : Float := Margin;
+      Adv   : Float;
+
+      --  Знак числа: ещё не сыгран — железо, сыгран — мел,
+      --  звучит — белый с золотой чертой.
+      procedure Put (Ch : Character; At_Step : Natural; Lit : Boolean := True) is
+         Played : constant Boolean := Position >= Float (At_Step);
+         E      : constant Float :=
+           (if Lit and Played then Ring_Of (Position - Float (At_Step), 0.9)
+            else 0.0);
+         C      : constant Color := Mix ((if Played then Chalk else Iron), White, E);
+         Code   : constant Natural :=
+           (if Ch = '-' then 16#2212# else Character'Pos (Ch));
+      begin
+         Draw_Char (Display, Pen, Base, Code, C, Alpha, Adv);
+         if E > 0.35 then
+            Rect (Pen + 2.0, Base + 16.0, Pen + Adv - 2.0, Base + 18.0, Gold,
+                  Alpha * (E - 0.35) / 0.65);
+         end if;
+         Pen := Pen + Adv + Track;
+      end Put;
+   begin
+      Draw (Meta, Margin, 862.0, "04 — СЕЙЧАС ЗВУЧИТ", Smoke, Tracking => 0.6);
+      if Now.Kind = Coda and then Alpha <= 0.0 then
+         Draw (Body_Text, Margin, 1030.0, Fact (Now), Smoke);
+         return;
+      end if;
+
+      declare
+         N     : constant Index  := Now.N;
+         Num   : constant String := Bernoulli.Numerator_Digits (N);
+         Den   : constant String := Bernoulli.Denominator_Digits (N);
+         First : constant Natural := Now.Start;
+      begin
+         if not Bernoulli.Is_Zero (N) then
+            Draw_Right (Meta, Right_X, 862.0,
+                        "ЦИФР В ЧИСЛИТЕЛЕ: " & Image (Num'Length)
+                        & " · В ЗНАМЕНАТЕЛЕ: " & Image (Den'Length),
+                        Smoke, Alpha, Tracking => 0.6);
+         end if;
+
+         Draw (Display, Pen, Base, Label (N), Chalk, Alpha, Track);
+         Pen := Pen + Type_Faces.Width (Display, Label (N), Track) + 30.0;
+         Draw (Display, Pen, Base, "=", Iron, Alpha);
+         Pen := Pen + Type_Faces.Width (Display, "=") + 30.0;
+
+         if Bernoulli.Is_Zero (N) then
+            Draw (Display, Pen, Base, "0", Iron, Alpha);
+         else
+            if Bernoulli.Is_Negative (N) then
+               Put ('-', First, Lit => False);
+            end if;
+            for I in Num'Range loop
+               Put (Num (I), First + 1 + (I - Num'First));
+            end loop;
+            if Den /= "1" then
+               Pen := Pen + 10.0;
+               Put ('/', First, Lit => False);
+               Pen := Pen + 10.0;
+               for C of Den loop
+                  Put (C, First);
+               end loop;
+            end if;
+         end if;
+      end;
+      Draw (Body_Text, Margin, 1030.0, Fact (Now), Smoke, Alpha);
+   end Draw_Now;
 
    ------------------------------------------------------------------------
 
    procedure Draw (Position : Float) is
-      Pins  : constant Pin_Array := Score.Pins;
-      Angle : constant String :=
-        Zero_Padded (Natural (Float'Floor (Position)) mod Degrees) & " / 360";
+      Step : constant Natural := Natural (Float'Floor (Position)) mod Degrees;
+      Now  : constant Moment  := Moment_At (Step);
    begin
-      Clear (Background);
-      Draw_Roll (Position, Pins);
-      Draw_Comb (Position, Pins);
-      Draw_Value (Position);
+      Clear (Obsidian);
 
-      Text (80.0, 48.0, "TYPE PITCH IS RANGE 0 .. 19;", 3.0, Dim);
-      Text (Roll_Right - Text_Width (Angle, 3.0), 48.0, Angle, 3.0, Dim);
+      --  Каркас: линия и есть вёрстка.
+      H_Line (0.0, Float (Canvas.Width), Bar_Y, Graphite);
+      H_Line (0.0, Float (Canvas.Width), Band_Y, Graphite);
+      V_Line (Column_X, Bar_Y, Band_Y, Graphite);
+      H_Line (0.0, Column_X, Split_Y, Graphite);
+
+      Draw_About;
+      Draw_Program (Now, Step);
+      Draw_Mechanism (Position);
+      Draw_Top (Step);
+      Draw_Now (Now, Position);
    end Draw;
 
 end Box;

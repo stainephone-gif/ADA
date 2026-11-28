@@ -18,6 +18,13 @@ package Score is
    --  Строй гребёнки, Гц. Длина язычка следует из частоты.
    function Frequency (P : Pitch) return Float;
 
+   --  Регистр числа: положительные — наверху, отрицательные — внизу.
+   function High (N : Bernoulli.Index) return Boolean is
+     (not Bernoulli.Is_Negative (N));
+
+   --  Цифра становится высотой.
+   function To_Pitch (Digit : Character; High : Boolean) return Pitch;
+
    type Role is (Numerator, Denominator);
 
    --  Штифт: где он сидит на валике и какой язычок задевает.
@@ -25,7 +32,6 @@ package Score is
       At_Degree : Degree;
       Note      : Pitch;
       Kind      : Role;
-      Phrase    : Bernoulli.Index;
    end record;
 
    type Pin_Array is array (Positive range <>) of Pin;

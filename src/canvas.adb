@@ -1,7 +1,6 @@
 with Ada.Numerics.Elementary_Functions;
 with GNAT.OS_Lib;
 with Interfaces;
-with Glyphs;
 
 package body Canvas is
 
@@ -22,18 +21,19 @@ package body Canvas is
    function Mix (A, B : Color; T : Float) return Color is
      ((A.R + (B.R - A.R) * T, A.G + (B.G - A.G) * T, A.B + (B.B - A.B) * T));
 
-   procedure Blend (X, Y : Integer; C : Color; A : Float) is
+   procedure Plot (X, Y : Integer; C : Color; A : Float) is
    begin
       if A > 0.0 and then X in 0 .. Width - 1 and then Y in 0 .. Height - 1 then
          declare
             P : Color renames Buf (Y, X);
+            K : constant Float := Float'Min (A, 1.0);
          begin
-            P.R := P.R + (C.R - P.R) * A;
-            P.G := P.G + (C.G - P.G) * A;
-            P.B := P.B + (C.B - P.B) * A;
+            P.R := P.R + (C.R - P.R) * K;
+            P.G := P.G + (C.G - P.G) * K;
+            P.B := P.B + (C.B - P.B) * K;
          end;
       end if;
-   end Blend;
+   end Plot;
 
    procedure Clear (C : Color) is
    begin
@@ -59,73 +59,74 @@ package body Canvas is
          CY := Float'Min (Float (Y + 1), Y1) - Float'Max (Float (Y), Y0);
          for X in Lo (X0) .. Hi (X1, Width) loop
             CX := Float'Min (Float (X + 1), X1) - Float'Max (Float (X), X0);
-            Blend (X, Y, C, Alpha * CX * CY);
+            Plot (X, Y, C, Alpha * CX * CY);
          end loop;
       end loop;
    end Rect;
 
+   procedure H_Line (X0, X1, Y : Float; C : Color; Alpha : Float := 1.0) is
+   begin
+      Rect (X0, Y, X1, Y + 1.0, C, Alpha);
+   end H_Line;
+
+   procedure V_Line (X, Y0, Y1 : Float; C : Color; Alpha : Float := 1.0) is
+   begin
+      Rect (X, Y0, X + 1.0, Y1, C, Alpha);
+   end V_Line;
+
    procedure Disc (CX, CY, R : Float; C : Color; Alpha : Float := 1.0) is
       D : Float;
    begin
+      if Alpha <= 0.0 then
+         return;
+      end if;
       for Y in Lo (CY - R - 1.0) .. Hi (CY + R + 1.0, Height) loop
          for X in Lo (CX - R - 1.0) .. Hi (CX + R + 1.0, Width) loop
             D := Sqrt ((Float (X) + 0.5 - CX) ** 2 + (Float (Y) + 0.5 - CY) ** 2);
-            Blend (X, Y, C, Alpha * Clamp (R - D + 0.5));
+            Plot (X, Y, C, Alpha * Clamp (R - D + 0.5));
          end loop;
       end loop;
    end Disc;
 
-   procedure Glow (CX, CY, R : Float; C : Color; Strength : Float) is
-      D2, W : Float;
+   procedure Ring (CX, CY, R, Thick : Float; C : Color; Alpha : Float := 1.0) is
+      D : Float;
    begin
-      if Strength <= 0.001 then
+      if Alpha <= 0.0 then
          return;
       end if;
-      for Y in Lo (CY - 2.5 * R) .. Hi (CY + 2.5 * R, Height) loop
-         for X in Lo (CX - 2.5 * R) .. Hi (CX + 2.5 * R, Width) loop
-            D2 := ((Float (X) + 0.5 - CX) ** 2 + (Float (Y) + 0.5 - CY) ** 2) / (R * R);
-            if D2 < 6.25 then
-               W := Strength * Exp (-D2);
-               declare
-                  P : Color renames Buf (Y, X);
-               begin
-                  P.R := P.R + C.R * W;
-                  P.G := P.G + C.G * W;
-                  P.B := P.B + C.B * W;
-               end;
-            end if;
+      for Y in Lo (CY - R - Thick - 1.0) .. Hi (CY + R + Thick + 1.0, Height) loop
+         for X in Lo (CX - R - Thick - 1.0) .. Hi (CX + R + Thick + 1.0, Width) loop
+            D := Sqrt ((Float (X) + 0.5 - CX) ** 2 + (Float (Y) + 0.5 - CY) ** 2);
+            Plot (X, Y, C, Alpha * Clamp (Thick / 2.0 + 0.5 - abs (D - R)));
          end loop;
       end loop;
-   end Glow;
+   end Ring;
 
-   procedure Glyph (X, Y : Float; Ch : Character; Scale : Float;
-                    C : Color; Alpha : Float := 1.0) is
+   procedure Round_Box (X0, Y0, X1, Y1, Radius : Float; C : Color;
+                        Thick : Float := 0.0; Alpha : Float := 1.0) is
+      MX : constant Float := (X0 + X1) / 2.0;
+      MY : constant Float := (Y0 + Y1) / 2.0;
+      HX : constant Float := (X1 - X0) / 2.0 - Radius;
+      HY : constant Float := (Y1 - Y0) / 2.0 - Radius;
+      QX, QY, D, Cov : Float;
    begin
-      for Row in Glyphs.Row_Index loop
-         for Col in Glyphs.Col_Index loop
-            if Glyphs.Lit (Ch, Row, Col) then
-               Rect (X + Float (Col) * Scale, Y + Float (Row) * Scale,
-                     X + Float (Col + 1) * Scale, Y + Float (Row + 1) * Scale,
-                     C, Alpha);
-            end if;
+      for Y in Lo (Y0 - 1.0) .. Hi (Y1 + 1.0, Height) loop
+         for X in Lo (X0 - 1.0) .. Hi (X1 + 1.0, Width) loop
+            QX := abs (Float (X) + 0.5 - MX) - HX;
+            QY := abs (Float (Y) + 0.5 - MY) - HY;
+            D  := Sqrt (Float'Max (QX, 0.0) ** 2 + Float'Max (QY, 0.0) ** 2)
+                  + Float'Min (Float'Max (QX, QY), 0.0) - Radius;
+            Cov := (if Thick > 0.0 then Clamp (Thick / 2.0 + 0.5 - abs (D + Thick / 2.0))
+                    else Clamp (0.5 - D));
+            Plot (X, Y, C, Alpha * Cov);
          end loop;
       end loop;
-   end Glyph;
-
-   procedure Text (X, Y : Float; S : String; Scale : Float;
-                   C : Color; Alpha : Float := 1.0) is
-      Pen : Float := X;
-   begin
-      for Ch of S loop
-         Glyph (Pen, Y, Ch, Scale, C, Alpha);
-         Pen := Pen + Advance (Scale);
-      end loop;
-   end Text;
+   end Round_Box;
 
    procedure Emit is
-      I      : Natural := 0;
-      Done   : Natural := 0;
-      Wrote  : Integer;
+      I     : Natural := 0;
+      Done  : Natural := 0;
+      Wrote : Integer;
       function To_Byte (V : Float) return Unsigned_8 is
         (Unsigned_8 (Clamp (V) * 255.0));
    begin
