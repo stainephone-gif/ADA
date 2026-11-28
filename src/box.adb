@@ -1,3 +1,4 @@
+with Flight;
 with Ada.Numerics;
 with Ada.Numerics.Elementary_Functions;
 with Ada.Strings.Fixed;
@@ -236,7 +237,17 @@ package body Box is
             T    : constant Float := Last_Age (P) * Seconds_Per_Step;
             E    : constant Float := Ring_Of (Last_Age (P), Decay (P));
             Amp  : constant Float := 5.0 * E * Sin (Two_Pi * Wobble (P) * T);
-            Edge : constant Color := Mix (Iron, Chalk, E);
+            Note_Step : constant Natural := Natural (Float'Floor (Wrap (Position - Float'Min (Last_Age (P), Float (Degrees))))) mod Degrees;
+            S : Flight.Sample renames Flight.Steps (Note_Step);
+            use type Flight.Motion;
+            Strong : constant Boolean := S.Beat = 1 or else
+              (S.Mode = Flight.Left and S.Beat = 4) or else
+              (S.Mode = Flight.Right and S.Beat = 3);
+            Accented : constant Boolean := Strong and then
+              (if S.Mode = Flight.Climb then P in High_Register
+               elsif S.Mode = Flight.Descent then P in Low_Register else True);
+            Ink : constant Color := (if Accented then Signal else Chalk);
+            Edge : constant Color := Mix (Iron, Ink, E);
             XA, U, DY, XB : Float;
          begin
             Draw (Meta, Plate_X + 14.0, Y + 5.0,
@@ -248,7 +259,7 @@ package body Box is
                XB := Float'Min (XA + 2.0, X1);
                U  := (XA + 1.0 - X0) / Len;
                DY := Amp * U * U;
-               Rect (XA, Y - Tooth_Half + DY, XB, Y + Tooth_Half + DY, Chalk, 0.85 * E);
+               Rect (XA, Y - Tooth_Half + DY, XB, Y + Tooth_Half + DY, Ink, 0.85 * E);
                Rect (XA, Y - Tooth_Half + DY, XB, Y - Tooth_Half + 1.0 + DY, Edge);
                Rect (XA, Y + Tooth_Half - 1.0 + DY, XB, Y + Tooth_Half + DY, Edge);
                XA := XB;
@@ -294,27 +305,39 @@ package body Box is
    ------------------------------------------------------------------------
    --  Поле 01: что это за числа
 
-   procedure Draw_About is
-      X : constant Float := Margin;
-      Y : Float := 144.0;
-      function Line (K : Positive) return String is
-        (case K is
-            when 1 => "Числа Бернулли — ряд дробей B₀, B₁, B₂, …",
-            when 2 => "Они возникают в сумме степеней 1ᵏ + 2ᵏ + … + nᵏ",
-            when 3 => "и во многих формулах анализа.",
-            when 5 => "В 1843 году Ада Лавлейс расписала их вычисление",
-            when 6 => "для Аналитической машины Бэббиджа. Это первая",
-            when 7 => "опубликованная программа.",
-            when others => "");
+   procedure Draw_Flight (Step : Natural) is
+      S : Flight.Sample renames Flight.Steps (Step);
+      Label : constant String := (case S.Mode is
+         when Flight.Level => "Прямой участок",
+         when Flight.Climb => "Набор высоты",
+         when Flight.Descent => "Снижение",
+         when Flight.Left => "Левый разворот",
+         when Flight.Right => "Правый разворот");
+      Grouping : constant String := (case S.Mode is
+         when Flight.Left => "   3 + 2", when Flight.Right => "   2 + 3",
+         when others => "");
+      function X (I : Natural) return Float is
+        (645.0 + (Flight.Steps (I).Longitude + 0.43) * 1400.0);
+      function Y (I : Natural) return Float is
+        (165.0 - (Flight.Steps (I).Latitude - 51.48) * 2250.0);
    begin
-      Draw (Meta, X, 112.0, "01 — ЧТО ЭТО ЗА ЧИСЛА", Smoke, Tracking => 0.6);
-      for K in 1 .. 7 loop
-         Draw (Body_Text, X, Y, Line (K), Smoke);
-         Y := Y + 29.0;
+      Draw (Meta, Margin, 112.0, "01 — BA874   ЛОНДОН → БУДАПЕШТ", Smoke);
+      Draw (Title, Margin, 163.0, Label, Chalk);
+      Draw (Title, Margin, 213.0, Image (S.Meter) & "/4" & Grouping, Chalk);
+      for I in 1 .. S.Meter loop
+         Disc (Margin + 8.0 + Float (I-1) * 34.0, 246.0,
+               (if I = S.Beat then 8.0 else 4.0),
+               (if I = S.Beat then Signal else Smoke));
       end loop;
-      Draw (Title, X, 370.0, "x / (eˣ − 1) = Σ Bₙ · xⁿ / n!", Chalk,
-            Tracking => -0.2);
-   end Draw_About;
+      Draw (Small, Margin, 296.0, Image (S.Feet) & " футов   ·   путевой угол "
+            & Image (S.Track) & "°", Chalk);
+      Draw (Meta, Margin, 340.0, "04.10.2021   ·   FLIGHTRADAR24   ·   АРХИВ", Smoke);
+      Draw (Small, Margin, 372.0, "Числа Бернулли задают ноты, полёт — размер.", Smoke);
+      for I in Flight.Steps'Range loop
+         Disc (X (I), Y (I), 1.6, (if I <= Step then Smoke else Iron));
+      end loop;
+      Disc (X (Step), Y (Step), 5.0, Signal);
+   end Draw_Flight;
 
    ------------------------------------------------------------------------
    --  Поле 02: программа
@@ -407,7 +430,7 @@ package body Box is
    begin
       Draw (Title, Margin, 50.0, "Шкатулка Лавлейс", Chalk, Tracking => -0.2);
       Draw (Meta, 420.0, 46.0,
-            "МУЗЫКАЛЬНАЯ ШКАТУЛКА НА ЧИСЛАХ БЕРНУЛЛИ · ADA 2022",
+            "ЧИСЛА БЕРНУЛЛИ   ×   ТРАЕКТОРИЯ ПОЛЁТА",
             Smoke, Tracking => 0.6);
       Round_Box (Left, 22.0, Right, 54.0, 4.0, Badge);
       Round_Box (Left, 22.0, Right, 54.0, 4.0, Graphite, Thick => 1.0);
@@ -559,7 +582,7 @@ package body Box is
       V_Line (Column_X, Bar_Y, Band_Y, Graphite);
       H_Line (0.0, Column_X, Split_Y, Graphite);
 
-      Draw_About;
+      Draw_Flight (Step);
       Draw_Program (Now, Step);
       Draw_Mechanism (Position);
       Draw_Top (Step);
