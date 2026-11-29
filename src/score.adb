@@ -3,10 +3,11 @@ with Ada.Numerics.Elementary_Functions;
 package body Score is
 
    use Ada.Numerics.Elementary_Functions;
+   use Bernoulli;
 
    --  Цифре 0 .. 9 соответствует ступень пентатоники в две октавы.
    Steps_Of_Digit : constant array (0 .. 9) of Natural :=
-     (0, 2, 4, 7, 9, 12, 14, 16, 19, 21);
+     [0, 2, 4, 7, 9, 12, 14, 16, 19, 21];
 
    function Frequency (P : Pitch) return Float is
       Semitone : constant Natural :=
@@ -16,8 +17,8 @@ package body Score is
       return 220.0 * 2.0 ** (Float (Semitone) / 12.0);
    end Frequency;
 
-   --  Цифра числа становится высотой. Если бы сумма вышла за пределы
-   --  гребёнки, преобразование Pitch (...) подняло бы Constraint_Error.
+   --  Если бы сумма вышла за пределы гребёнки, преобразование Pitch (...)
+   --  подняло бы Constraint_Error.
    function To_Pitch (Digit : Character; High : Boolean) return Pitch is
       D : constant Natural := Character'Pos (Digit) - Character'Pos ('0');
    begin
@@ -27,55 +28,77 @@ package body Score is
    Max_Pins : constant := 1024;
    Table    : Pin_Array (1 .. Max_Pins);
    Count    : Natural := 0;
-   Phrases  : array (Bernoulli.Index) of Phrase;
+   Phrases  : array (Index) of Phrase;
    Coda     : Degree;
+   Cursor   : Natural := 0;   --  текущий шаг валика при набивке
 
    function Pins return Pin_Array is (Table (1 .. Count));
-   function Phrase_Of (N : Bernoulli.Index) return Phrase is (Phrases (N));
+   function Phrase_Of (N : Index) return Phrase is (Phrases (N));
    function Coda_Start return Degree is (Coda);
 
-   procedure Put (Step : Natural; Note : Pitch; Kind : Role;
-                  N : Bernoulli.Index) is
+   procedure Put (Note : Pitch; Kind : Role) is
    begin
       for P of Table (1 .. Count) loop
-         if P.At_Degree = Degree (Step) and then P.Note = Note then
+         if P.At_Degree = Degree (Cursor) and then P.Note = Note then
             return;  --  на одном шаге один язычок задевают один раз
          end if;
       end loop;
       Count := Count + 1;
-      Table (Count) := (Degree (Step), Note, Kind, N);
+      Table (Count) := (Degree (Cursor), Note, Kind);
    end Put;
 
-   Cursor : Natural := 0;
+   --  Три команды набивки валика.
+
+   procedure Rest (Steps : Positive) is
+   begin
+      Cursor := Cursor + Steps;
+   end Rest;
+
+   procedure Chord (Notes : String; High : Boolean) is
+   begin
+      if Notes /= "1" then
+         for D of Notes loop
+            Put (To_Pitch (D, High), Denominator);
+         end loop;
+      end if;
+      Cursor := Cursor + 1;
+   end Chord;
+
+   procedure Strike (Note : Pitch) is
+   begin
+      Put (Note, Numerator);
+      Cursor := Cursor + 1;
+   end Strike;
+
+   --  Разметка фраз: где на валике начинается каждое число.
+   procedure Measure is
+      Step   : Natural := 0;
+      Length : Positive;
+   begin
+      for N in Index loop
+         Length := (if Is_Zero (N) then 2 else Numerator_Digits (N)'Length + 2);
+         Phrases (N) := (Start => Degree (Step), Length => Length);
+         Step := Step + Length;
+      end loop;
+      pragma Assert (Step < Degrees, "valik is too short for the score");
+      Coda := Degree (Step);
+   end Measure;
 
 begin
-   --  Набивка валика.
+   Measure;
+
+   --  Набивка валика. Этот цикл показан на экране.
    for N in Bernoulli.Index loop
-      declare
-         Num    : constant String  := Bernoulli.Numerator_Digits (N);
-         Den    : constant String  := Bernoulli.Denominator_Digits (N);
-         High   : constant Boolean := not Bernoulli.Is_Negative (N);
-         Length : Positive;
-      begin
-         if Bernoulli.Is_Zero (N) then
-            Length := 2;
-         else
-            if Den /= "1" then
-               for C of Den loop
-                  Put (Cursor, To_Pitch (C, not High), Denominator, N);
-               end loop;
-            end if;
-            for I in Num'Range loop
-               Put (Cursor + 1 + (I - Num'First), To_Pitch (Num (I), High),
-                    Numerator, N);
-            end loop;
-            Length := Num'Length + 2;
-         end if;
-         Phrases (N) := (Start => Degree (Cursor), Length => Length);
-         Cursor := Cursor + Length;
-      end;
+      if Is_Zero (N) then
+         Rest (2);
+      else
+         Chord (Denominator_Digits (N), not High (N));
+         for D of Numerator_Digits (N) loop
+            Strike (To_Pitch (D, High (N)));
+         end loop;
+         Rest (1);
+      end if;
    end loop;
 
-   pragma Assert (Cursor < Degrees, "valik is too short for the score");
-   Coda := Degree (Cursor);
+   pragma Assert (Degree (Cursor) = Coda);
 end Score;
